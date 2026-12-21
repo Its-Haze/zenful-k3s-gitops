@@ -1,0 +1,78 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: odyle
+spec:
+  selector:
+    app: odyle
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: odyle
+spec:
+  replicas: 1
+  # Two copies must never write to the same SQLite file.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: odyle
+  template:
+    metadata:
+      labels:
+        app: odyle
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: server2
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+      - name: ghcr-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: odyle
+        image: ghcr.io/its-haze/odyle
+        ports:
+        - name: http
+          containerPort: 8080
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        readinessProbe:
+          httpGet:
+            path: /
+            port: http
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 20
+          timeoutSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+        volumeMounts:
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: odyle-data

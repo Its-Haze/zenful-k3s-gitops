@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: odyle
+
+resources:
+- namespace.yaml
+- networkpolicy.yaml
+- storage.yaml
+- odyle.yaml
+- tunnel.yaml
+
+# To release a new version, change this tag.
+images:
+- name: ghcr.io/its-haze/odyle
+  newTag: v0.1.0
