@@ -46,6 +46,16 @@ spec:
         ports:
         - name: http
           containerPort: 8080
+        # Sign-in stays off until the discord secret exists.
+        env:
+        - name: ODYLE_SITE
+          value: https://odyle.app
+        - name: DISCORD_CLIENT_ID
+          valueFrom:
+            secretKeyRef: {name: discord, key: id, optional: true}
+        - name: DISCORD_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef: {name: discord, key: secret, optional: true}
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
