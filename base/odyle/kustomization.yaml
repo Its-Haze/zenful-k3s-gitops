@@ -8,9 +8,10 @@ resources:
 - networkpolicy.yaml
 - storage.yaml
 - odyle.yaml
+- backup.yaml
 - tunnel.yaml
 
 # To release a new version, change this tag.
 images:
 - name: ghcr.io/its-haze/odyle
-  newTag: v0.2.41
+  newTag: v0.2.42

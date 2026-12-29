@@ -1,0 +1,94 @@
+# Nightly copy of the database to the NAS. The restricted namespace only allows
+# NFS through a claim, not directly in the pod.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: odyle-backup
+spec:
+  capacity:
+    storage: 50Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions: [nfsvers=3, nolock, soft, timeo=100]
+  claimRef:
+    namespace: odyle
+    name: odyle-backup
+  nfs:
+    server: 10.33.0.31
+    path: /volume1/odyle-backup
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: odyle-backup
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: odyle-backup
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: odyle-backup
+spec:
+  schedule: "0 3 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: odyle-backup
+        spec:
+          restartPolicy: Never
+          # The database is a folder on this node.
+          nodeSelector:
+            kubernetes.io/hostname: server2
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          imagePullSecrets:
+          - name: ghcr-secret
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+          - name: backup
+            image: ghcr.io/its-haze/odyle
+            args: [-db, /data/odyle.db, -backup, /backup, -keep, "30"]
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: [ALL]
+            resources:
+              requests:
+                cpu: 50m
+                memory: 64Mi
+              limits:
+                memory: 256Mi
+            volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: backup, mountPath: /backup}
+            - {name: tmp, mountPath: /tmp}
+          volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: odyle-data
+          - name: backup
+            persistentVolumeClaim:
+              claimName: odyle-backup
+          - name: tmp
+            emptyDir:
+              sizeLimit: 5Gi
