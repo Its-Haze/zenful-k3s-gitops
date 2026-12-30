@@ -1,0 +1,297 @@
+# Umami counts Odyle's visitors. Odyle passes visits on, so browsers never call it.
+# Its secret is made by hand, see docs/deploy.md in the Odyle repository.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: umami-data
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: umami-db
+spec:
+  selector:
+    app: umami-db
+  ports:
+  - port: 5432
+    targetPort: postgres
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: umami-db
+spec:
+  replicas: 1
+  # Two copies must never open the same data folder.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: umami-db
+  template:
+    metadata:
+      labels:
+        app: umami-db
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: server2
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: postgres
+        image: postgres:18-alpine
+        env:
+        - {name: POSTGRES_USER, value: umami}
+        - {name: POSTGRES_DB, value: umami}
+        - {name: PGDATA, value: /data/pg18}
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: umami, key: db}
+        ports:
+        - name: postgres
+          containerPort: 5432
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        readinessProbe:
+          exec:
+            command: [pg_isready, -U, umami, -d, umami]
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: run, mountPath: /var/run/postgresql}
+        - {name: tmp, mountPath: /tmp}
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: umami-data
+      - name: run
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: umami
+spec:
+  selector:
+    app: umami
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: umami-seed
+data:
+  # Umami starts out as admin with the password umami. This runs before it
+  # opens, so that password never works.
+  seed.sql: |
+    \getenv password ADMIN_PASSWORD
+    \getenv website WEBSITE_ID
+    CREATE EXTENSION IF NOT EXISTS pgcrypto;
+    UPDATE "user" SET password = crypt(:'password', gen_salt('bf', 10))
+      WHERE username = 'admin' AND password = '$2b$10$BUli0c.muyCW1ErNJc3jL.vFRFtFJWrT8/GcR4A.sUdCznaXiqFXa';
+    INSERT INTO website (website_id, name, domain, user_id, created_by)
+      SELECT :'website', 'Odyle', 'odyle.app', user_id, user_id FROM "user" WHERE username = 'admin'
+      ON CONFLICT DO NOTHING;
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: umami
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: umami
+  template:
+    metadata:
+      labels:
+        app: umami
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: server2
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: migrate
+        image: &umami ghcr.io/umami-software/umami:3.5.1
+        command: [sh, -c, 'PATH="$PWD/node_modules/.bin:$PATH" exec node scripts/check-db.js']
+        env: &env
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: umami, key: db}
+        - name: APP_SECRET
+          valueFrom:
+            secretKeyRef: {name: umami, key: app}
+        - {name: DATABASE_URL, value: "postgresql://umami:$(DB_PASSWORD)@umami-db:5432/umami"}
+        - {name: DISABLE_TELEMETRY, value: "1"}
+        - {name: DISABLE_UPDATES, value: "1"}
+        - {name: HOSTNAME, value: 0.0.0.0}
+        securityContext: &locked
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        resources:
+          limits:
+            memory: 512Mi
+        volumeMounts:
+        - {name: tmp, mountPath: /tmp}
+      - name: seed
+        image: postgres:18-alpine
+        command: [psql, -v, ON_ERROR_STOP=1, -f, /seed/seed.sql]
+        env:
+        - {name: PGHOST, value: umami-db}
+        - {name: PGUSER, value: umami}
+        - {name: PGDATABASE, value: umami}
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef: {name: umami, key: db}
+        - name: ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: umami, key: password}
+        - name: WEBSITE_ID
+          valueFrom:
+            secretKeyRef: {name: umami, key: website}
+        securityContext: *locked
+        volumeMounts:
+        - {name: seed, mountPath: /seed}
+      containers:
+      - name: umami
+        image: *umami
+        command: [node, server.js]
+        env: *env
+        ports:
+        - name: http
+          containerPort: 3000
+        securityContext: *locked
+        readinessProbe:
+          httpGet:
+            path: /api/heartbeat
+            port: http
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /api/heartbeat
+            port: http
+          initialDelaySeconds: 60
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            memory: 512Mi
+        volumeMounts:
+        - {name: tmp, mountPath: /tmp}
+        - {name: cache, mountPath: /app/.next/cache}
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: cache
+        emptyDir: {}
+      - name: seed
+        configMap:
+          name: umami-seed
+---
+# Nightly copy to the NAS, next to Odyle's own.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: umami-backup
+spec:
+  schedule: "20 3 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: umami-backup
+        spec:
+          restartPolicy: Never
+          nodeSelector:
+            kubernetes.io/hostname: server2
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+          - name: backup
+            image: postgres:18-alpine
+            # The dump only gets its real name once it is whole.
+            command:
+            - sh
+            - -ec
+            - |
+              to=/backup/umami-$(date -u +%Y%m%dT%H%M%SZ).dump
+              pg_dump -Fc -f "$to.part"
+              mv "$to.part" "$to"
+              ls -1 /backup/umami-*.dump | sort -r | tail -n +31 | xargs -r rm --
+              rm -f /backup/umami-*.part
+            env:
+            - {name: PGHOST, value: umami-db}
+            - {name: PGUSER, value: umami}
+            - {name: PGDATABASE, value: umami}
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: {name: umami, key: db}
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: [ALL]
+            resources:
+              limits:
+                memory: 256Mi
+            volumeMounts:
+            - {name: backup, mountPath: /backup}
+          volumes:
+          - name: backup
+            persistentVolumeClaim:
+              claimName: odyle-backup
