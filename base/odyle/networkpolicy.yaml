@@ -45,6 +45,12 @@ spec:
     - {protocol: TCP, port: 8080}
   egress:
   - to:
+    - podSelector:
+        matchLabels:
+          app: umami
+    ports:
+    - {protocol: TCP, port: 3000}
+  - to:
     - ipBlock:
         cidr: 0.0.0.0/0
         except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
@@ -68,6 +74,12 @@ spec:
     ports:
     - {protocol: TCP, port: 8080}
   - to:
+    - podSelector:
+        matchLabels:
+          app: umami
+    ports:
+    - {protocol: TCP, port: 3000}
+  - to:
     - ipBlock:
         cidr: 0.0.0.0/0
         except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
@@ -75,3 +87,62 @@ spec:
     - {protocol: TCP, port: 7844}
     - {protocol: UDP, port: 7844}
     - {protocol: TCP, port: 443}
+---
+# Umami answers Odyle and the tunnel, and only talks to its database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: umami
+spec:
+  podSelector:
+    matchLabels:
+      app: umami
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector:
+        matchExpressions:
+        - {key: app, operator: In, values: [odyle, cloudflared]}
+    ports:
+    - {protocol: TCP, port: 3000}
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: umami-db
+    ports:
+    - {protocol: TCP, port: 5432}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: umami-db
+spec:
+  podSelector:
+    matchLabels:
+      app: umami-db
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchExpressions:
+        - {key: app, operator: In, values: [umami, umami-backup]}
+    ports:
+    - {protocol: TCP, port: 5432}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: umami-backup
+spec:
+  podSelector:
+    matchLabels:
+      app: umami-backup
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: umami-db
+    ports:
+    - {protocol: TCP, port: 5432}

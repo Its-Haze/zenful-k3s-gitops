@@ -56,6 +56,12 @@ spec:
         - name: DISCORD_CLIENT_SECRET
           valueFrom:
             secretKeyRef: {name: discord, key: secret, optional: true}
+        # Nothing is counted until the umami secret exists, see umami.yaml.
+        - name: UMAMI_URL
+          value: http://umami
+        - name: UMAMI_WEBSITE
+          valueFrom:
+            secretKeyRef: {name: umami, key: website, optional: true}
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true

@@ -10,6 +10,7 @@ resources:
 - odyle.yaml
 - backup.yaml
 - tunnel.yaml
+- umami.yaml
 
 # To release a new version, change this tag.
 images:
