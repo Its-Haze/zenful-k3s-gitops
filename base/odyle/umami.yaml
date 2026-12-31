@@ -264,16 +264,27 @@ spec:
           containers:
           - name: backup
             image: postgres:18-alpine
-            # The dump only gets its real name once it is whole.
+            # K3s can take a while to let a new pod through the network rules, so
+            # wait for the database first. The dump only gets its real name once
+            # it is whole.
             command:
             - sh
             - -ec
             - |
-              to=/backup/umami-$(date -u +%Y%m%dT%H%M%SZ).dump
-              pg_dump -Fc -f "$to.part"
-              mv "$to.part" "$to"
-              ls -1 /backup/umami-*.dump | sort -r | tail -n +31 | xargs -r rm --
               rm -f /backup/umami-*.part
+              n=0
+              until pg_isready -t 5; do
+                n=$((n+1))
+                if [ $n -ge 100 ]; then echo "the database never answered"; exit 1; fi
+                sleep 5
+              done
+              to=/backup/umami-$(date -u +%Y%m%dT%H%M%SZ).dump
+              trap 'rm -f "$to.part"' EXIT
+              pg_dump -Fc -f "$to.part"
+              pg_restore -l "$to.part" >/dev/null
+              mv "$to.part" "$to"
+              echo "saved $to"
+              ls -1 /backup/umami-*.dump | sort -r | tail -n +31 | xargs -r rm --
             env:
             - {name: PGHOST, value: umami-db}
             - {name: PGUSER, value: umami}
